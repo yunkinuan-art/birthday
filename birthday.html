@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>가족 생일 알리미</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { font-family: 'Pretendard', 'Malgun Gothic', sans-serif; background-color: #fafafa; color: #18181b; }
+  </style>
+</head>
+<body class="min-h-screen py-10 px-4">
+  <div class="max-w-md mx-auto space-y-6">
+
+    <div class="flex items-center justify-between">
+      <div>
+        <h1 class="text-xl font-bold tracking-tight">가족 생일</h1>
+        <p class="text-xs text-zinc-400 mt-0.5">이 브라우저에 저장됩니다</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button onclick="requestNotiPermission()" id="notiBtn" class="text-xs px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50">🔔 알림 켜기</button>
+        <button onclick="toggleForm()" class="text-xs px-3 py-1.5 rounded-lg bg-zinc-900 text-white font-medium hover:bg-zinc-800">+ 추가</button>
+      </div>
+    </div>
+
+    <form id="addForm" onsubmit="handleAdd(event)" class="hidden bg-white p-4 rounded-2xl border border-zinc-200 shadow-sm space-y-3">
+      <div class="flex gap-2">
+        <input type="text" id="nameInput" placeholder="이름 (예: 어머니)" required maxlength="50"
+          class="flex-1 text-sm px-3 py-2 rounded-xl border border-zinc-200 focus:outline-none focus:border-zinc-900">
+        <select id="typeInput" onchange="toggleLeapOption()" class="text-sm px-3 py-2 rounded-xl border border-zinc-200 bg-white">
+          <option value="solar">양력</option>
+          <option value="lunar">음력</option>
+        </select>
+      </div>
+      <div class="flex items-center gap-2">
+        <select id="monthInput" onchange="updateDayOptions()" class="flex-1 text-sm px-3 py-2 rounded-xl border border-zinc-200 bg-white"></select>
+        <select id="dayInput" class="flex-1 text-sm px-3 py-2 rounded-xl border border-zinc-200 bg-white"></select>
+        <label id="leapLabel" class="hidden items-center gap-1.5 text-xs text-zinc-600 px-2">
+          <input type="checkbox" id="leapInput"> 윤달
+        </label>
+      </div>
+      <div class="flex justify-end gap-2 pt-1">
+        <button type="button" onclick="toggleForm()" class="text-xs px-3 py-2 text-zinc-500 hover:text-zinc-800">취소</button>
+        <button type="submit" class="text-xs px-4 py-2 rounded-xl bg-zinc-900 text-white font-medium hover:bg-zinc-800">저장</button>
+      </div>
+    </form>
+
+    <div id="upcomingSection" class="hidden space-y-2">
+      <p class="text-xs font-semibold text-amber-600 px-1">한 달 이내 다가오는 생일</p>
+      <div id="upcomingList" class="space-y-2"></div>
+    </div>
+
+    <div class="space-y-2">
+      <p class="text-xs font-medium text-zinc-400 px-1">전체 목록</p>
+      <div id="birthdayList" class="space-y-2"></div>
+    </div>
+
+    <div class="flex justify-center gap-3 pt-2">
+      <button onclick="exportData()" class="text-xs text-zinc-400 hover:text-zinc-700">백업 내보내기</button>
+      <button onclick="document.getElementById('importFile').click()" class="text-xs text-zinc-400 hover:text-zinc-700">백업 불러오기</button>
+      <input type="file" id="importFile" accept=".json" class="hidden" onchange="importData(event)">
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = 'family_birthdays';
+    let members = [];
+    let enrichedCache = [];
+
+    /* ===== 저장소 ===== */
+    function loadMembers() {
+      try { members = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); }
+      catch (e) { members = []; }
+    }
+    function saveMembers() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(members));
+    }
+
+    /* ===== 초기화 ===== */
+    window.onload = () => {
+      const mSel = document.getElementById('monthInput');
+      for (let i = 1; i <= 12; i++) mSel.add(new Option(i + '월', i));
+      updateDayOptions();
+      updateNotiButton();
+      loadMembers();
+      render();
+      checkAndNotify();
+    };
+
+    function updateDayOptions() {
+      const dSel = document.getElementById('dayInput');
+      const prev = Number(dSel.value) || 1;
+      const m = Number(document.getElementById('monthInput').value);
+      const max = m === 2 ? 29 : [4, 6, 9, 11].includes(m) ? 30 : 31;
+      dSel.innerHTML = '';
+      for (let i = 1; i <= max; i++) dSel.add(new Option(i + '일', i));
+      dSel.value = Math.min(prev, max);
+    }
+
+    function toggleForm() {
+      const form = document.getElementById('addForm');
+      form.classList.toggle('hidden');
+      if (!form.classList.contains('hidden')) document.getElementById('nameInput').focus();
+    }
+
+    function toggleLeapOption() {
+      const isLunar = document.getElementById('typeInput').value === 'lunar';
+      const label = document.getElementById('leapLabel');
+      label.classList.toggle('hidden', !isLunar);
+      label.classList.toggle('flex', isLunar);
+      if (!isLunar) document.getElementById('leapInput').checked = false;
+    }
+
+    /* ===== 추가 / 삭제 ===== */
+    function handleAdd(e) {
+      e.preventDefault();
+      members.push({
+        id: Date.now() + '' + Math.random().toString(36).slice(2, 6),
+        name: document.getElementById('nameInput').value.trim(),
+        type: document.getElementById('typeInput').value,
+        month: Number(document.getElementById('monthInput').value),
+        day: Number(document.getElementById('dayInput').value),
+        isLeap: document.getElementById('leapInput').checked
+      });
+      saveMembers();
+      document.getElementById('addForm').reset();
+      updateDayOptions();
+      toggleLeapOption();
+      toggleForm();
+      render();
+    }
+
+    function handleDelete(id) {
+      const m = members.find(x => x.id === id);
+      if (!m || !confirm(m.name + '님의 생일을 삭제할까요?')) return;
+      members = members.filter(x => x.id !== id);
+      saveMembers();
+      render();
+    }
+
+    /* ===== 음력 -> 양력 변환 ===== */
+    let lunarFmt = null;
+    try { lunarFmt = new Intl.DateTimeFormat('en-US-u-ca-chinese', { month: 'numeric', day: 'numeric' }); } catch (e) {}
+
+    function getLunarParts(date) {
+      const parts = lunarFmt.formatToParts(date);
+      const mStr = String(parts.find(p => p.type === 'month').value);
+      const dVal = Number(parts.find(p => p.type === 'day').value);
+      return { month: Number(mStr.replace(/\D/g, '')), day: dVal, isLeap: /bis/i.test(mStr) };
+    }
+
+    function findSolarDate(year, lMonth, lDay, isLeap) {
+      if (!lunarFmt) return null;
+      let cursor = new Date(year, 0, 1);
+      const end = new Date(year + 1, 1, 20);
+      let fallback = null, fallback29 = null;
+      while (cursor <= end) {
+        const p = getLunarParts(cursor);
+        if (p.month === lMonth && p.day === lDay) {
+          if (p.isLeap === isLeap) return new Date(cursor);
+          if (!fallback) fallback = new Date(cursor);
+        }
+        if (lDay === 30 && p.month === lMonth && p.day === 29 && p.isLeap === isLeap && !fallback29) {
+          fallback29 = new Date(cursor);
+        }
+        cursor.setDate(cursor.getDate() + 1);
+      }
+      return fallback || fallback29;
+    }
+
+    function getNextBirthdayInfo(m) {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const y = today.getFullYear();
+      const calc = yr => m.type === 'solar' ? new Date(yr, m.month - 1, m.day) : findSolarDate(yr, m.month, m.day, m.isLeap);
+
+      let next = calc(y);
+      if (!next || next < today) next = calc(y + 1);
+      if (!next || next < today) next = calc(y + 2);
+      if (!next) next = new Date(y + 1, 0, 1);
+
+      const diffDays = Math.round((next - today) / 86400000);
+      const wd = ['일', '월', '화', '수', '목', '금', '토'];
+      const pad = n => String(n).padStart(2, '0');
+      const solarText = next.getFullYear() + '.' + pad(next.getMonth() + 1) + '.' + pad(next.getDate()) + ' (' + wd[next.getDay()] + ')';
+      const originText = m.type === 'lunar'
+        ? '음력 ' + (m.isLeap ? '윤' : '') + m.month + '.' + m.day
+        : '양력 ' + m.month + '.' + m.day;
+      return Object.assign({}, m, { nextDate: next, diffDays, solarText, originText });
+    }
+
+    /* ===== 렌더링 ===== */
+    function render() {
+      const listEl = document.getElementById('birthdayList');
+      const upSec = document.getElementById('upcomingSection');
+      const upList = document.getElementById('upcomingList');
+
+      if (!members.length) {
+        enrichedCache = [];
+        upSec.classList.add('hidden');
+        listEl.innerHTML = '<div class="text-center py-12 text-xs text-zinc-400 bg-white rounded-2xl border border-zinc-100">등록된 생일이 없습니다.<br>우측 상단 \'+ 추가\' 버튼을 눌러보세요.</div>';
+        return;
+      }
+      enrichedCache = members.map(getNextBirthdayInfo).sort((a, b) => a.diffDays - b.diffDays);
+      const upcoming = enrichedCache.filter(m => m.diffDays <= 30);
+      if (upcoming.length) {
+        upSec.classList.remove('hidden');
+        upList.innerHTML = upcoming.map(m => cardHtml(m, true)).join('');
+      } else {
+        upSec.classList.add('hidden');
+      }
+      listEl.innerHTML = enrichedCache.map(m => cardHtml(m, false)).join('');
+    }
+
+    function cardHtml(m, hi) {
+      const badge = m.diffDays === 0
+        ? '<span class="text-xs font-bold text-rose-600 bg-rose-50 px-2 py-0.5 rounded-md">오늘</span>'
+        : '<span class="text-xs font-semibold ' + (m.diffDays <= 30 ? 'text-amber-700 bg-amber-100' : 'text-zinc-500 bg-zinc-100') + ' px-2 py-0.5 rounded-md">D-' + m.diffDays + '</span>';
+      const id = escapeHtml(m.id);
+      return '<div class="flex items-center justify-between p-4 rounded-2xl border ' + (hi ? 'bg-amber-50 border-amber-200' : 'bg-white border-zinc-200') + '">' +
+        '<div><div class="flex items-center gap-2"><span class="font-semibold text-sm">' + escapeHtml(m.name) + '</span>' + badge + '</div>' +
+        '<div class="text-xs text-zinc-500 mt-1">' + m.solarText + ' <span class="text-zinc-300 mx-1">|</span> <span class="text-zinc-400">' + m.originText + '</span></div></div>' +
+        '<div class="flex items-center gap-1">' +
+        '<button data-id="' + id + '" onclick="downloadICS(this.dataset.id)" title="캘린더에 30일 전 알림 등록" class="text-xs px-2.5 py-1.5 rounded-lg text-zinc-500 hover:bg-zinc-100">캘린더</button>' +
+        '<button data-id="' + id + '" onclick="handleDelete(this.dataset.id)" title="삭제" class="text-xs px-2 py-1.5 rounded-lg text-zinc-300 hover:text-rose-500">✕</button>' +
+        '</div></div>';
+    }
+
+    /* ===== 알림 ===== */
+    function requestNotiPermission() {
+      if (!('Notification' in window)) return alert('이 브라우저는 알림을 지원하지 않습니다.');
+      Notification.requestPermission().then(() => { updateNotiButton(); checkAndNotify(true); });
+    }
+    function updateNotiButton() {
+      const btn = document.getElementById('notiBtn');
+      if (!('Notification' in window)) return btn.classList.add('hidden');
+      if (Notification.permission === 'granted') btn.textContent = '🔔 알림 켜짐';
+    }
+    function checkAndNotify(force) {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      const d = new Date();
+      const key = 'noti_' + d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+      if (!force && sessionStorage.getItem(key)) return;
+      const up = members.map(getNextBirthdayInfo).filter(m => m.diffDays <= 30);
+      if (up.length) {
+        new Notification('다가오는 가족 생일 알림', { body: up.map(m => m.name + '(D-' + m.diffDays + ')').join(', ') });
+        sessionStorage.setItem(key, '1');
+      }
+    }
+
+    /* ===== 캘린더(.ics) ===== */
+    function icsEscape(s) {
+      return String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,');
+    }
+    function downloadICS(id) {
+      const m = enrichedCache.find(x => x.id === id);
+      if (!m) return;
+      const pad = n => String(n).padStart(2, '0');
+      const fmt = d => d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate());
+      const start = new Date(m.nextDate);
+      const end = new Date(start); end.setDate(end.getDate() + 1);
+      const stamp = new Date().toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
+      const ics = [
+        'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Family Birthday//KR', 'BEGIN:VEVENT',
+        'UID:' + m.id + '-' + fmt(start) + '@family-birthday',
+        'DTSTAMP:' + stamp,
+        'DTSTART;VALUE=DATE:' + fmt(start),
+        'DTEND;VALUE=DATE:' + fmt(end),
+        'SUMMARY:' + icsEscape(m.name + ' 생일 (' + m.originText + ')'),
+        'BEGIN:VALARM', 'TRIGGER:-P30D', 'ACTION:DISPLAY',
+        'DESCRIPTION:' + icsEscape(m.name + '님의 생일이 한 달 남았습니다.'),
+        'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'
+      ].join('\r\n');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar;charset=utf-8' }));
+      a.download = m.name + '_생일.ics';
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+
+    /* ===== 백업 ===== */
+    function exportData() {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(members, null, 2)], { type: 'application/json' }));
+      a.download = '가족생일_백업.json';
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+    function importData(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const data = JSON.parse(reader.result);
+          if (!Array.isArray(data)) throw new Error();
+          members = data;
+          saveMembers();
+          render();
+          alert('불러오기 완료!');
+        } catch (err) { alert('올바른 백업 파일이 아닙니다.'); }
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+  </script>
+</body>
+</html>
